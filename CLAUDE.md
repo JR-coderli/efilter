@@ -122,6 +122,21 @@ database:
 6. IP 国家在目标列表中 → true
 7. 其他 → false
 
+### 3. POST /api/v1/check/batch（批量详情）
+
+JSON 请求 `{"ips": [...], "user_agent": "..."}`，单批最多 100 个 IP（超出 400）。返回 `data.total` + `data.results` 数组，元素在 CheckResult 基础上附加 `ip`、`valid`；无效 IP 该条 `valid:false` + `error:"invalid ip"`，不影响其他条目。动态规则整批只加载一次。批量请求的访问日志 `action` 记为 `batch`，不进面板放行/拦截统计。
+
+### 4. POST /api/v1/results/batch（批量布尔过滤）
+
+JSON 请求 `{"ips": [...], "country": "US,CA"}`，单批最多 100 个。返回 `{"total": n, "results": [{"ip","result"}...]}`，顺序与输入一致；无效 IP 与服务错误均 fail-open 返回 `true`。批量按 1 次请求计限流。
+
+### 5. 其他
+
+- `GET /api/v1/logs`：面板数据源（内部使用）。
+- `GET /health`：健康检查，无需鉴权。
+
+外部接入的完整接口文档（含批量查询指南、PHP/Python 示例）：`G:\【CPL】\Obsidian\Safari开发\efilter\给外部开发使用的接口文档.md`。
+
 ## 默认 API Key
 
 ```text
@@ -317,6 +332,7 @@ sudo crontab -e
 
 ## 最后更新
 
+- 2026-12-01：新增批量接口 `/api/v1/check/batch` 与 `/api/v1/results/batch`（单批上限 100 IP，服务层 CheckBatch/FilterBatch 动态规则整批加载一次；access log 标记 action=batch 不进面板统计）。为外部接入方补写两份 Obsidian 文档：接口文档（含批量查询指南）与部署说明，位于 `G:\【CPL】\Obsidian\Safari开发\efilter\`。
 - 2026-09-28：生产迁移至新 CentOS 服务器，改用宝塔 Docker 编排部署（容器 efilter-app/postgres/redis，安装目录 /opt/efilter），详见 docs/docker-bt-deployment.md；旧 systemd 部署降级为旧服务器专用。修复：DB 不可用时 /api/v1/check 不再 500（loadActiveRules nil 保护）；数据库连接 30 分钟回收 + Go 软内存上限 512MB（修 PG backend 膨胀）；GORM 模型显式列名对齐手写 SQL。
 - 2026-08-10：项目已推送至 GitHub（https://github.com/JR-coderli/efilter），正在 CentOS 生产环境部署中。
 - 2026-08-10：新增前端访问记录面板 `/dashboard/`，访问日志写入 PostgreSQL 并保留 24 小时；新增 `GET /api/v1/logs`。

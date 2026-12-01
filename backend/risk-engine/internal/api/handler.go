@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -112,6 +113,83 @@ func (h *Handler) Results(c *gin.Context) {
 	c.Set("log_accept_language", req.AcceptLanguage)
 
 	c.JSON(http.StatusOK, gin.H{"result": result.Result})
+}
+
+// maxBatchIPs caps how many IPs a batch endpoint accepts per request.
+const maxBatchIPs = 100
+
+// checkBatchRequest is the JSON body for the batch detail check.
+type checkBatchRequest struct {
+	IPs       []string `json:"ips" binding:"required"`
+	UserAgent string   `json:"user_agent"`
+	CookieID  string   `json:"cookie_id"`
+	Campaign  string   `json:"campaign"`
+}
+
+// CheckBatch returns full risk details for many IPs in one request.
+func (h *Handler) CheckBatch(c *gin.Context) {
+	var req checkBatchRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, response{Code: 400, Message: err.Error()})
+		return
+	}
+	if len(req.IPs) > maxBatchIPs {
+		c.JSON(http.StatusBadRequest, response{Code: 400, Message: fmt.Sprintf("ips exceeds batch limit of %d", maxBatchIPs)})
+		return
+	}
+
+	rid, _ := c.Get(middleware.CtxRequestID)
+	base := service.CheckRequest{
+		UserAgent: req.UserAgent,
+		CookieID:  req.CookieID,
+		Campaign:  req.Campaign,
+		RequestID: rid.(string),
+	}
+	items := h.riskService.CheckBatch(c.Request.Context(), req.IPs, base)
+
+	// Batch requests are bulk lookups, not landing-page visits: tag the
+	// access log so dashboard allow/deny stats stay meaningful.
+	c.Set("log_action", "batch")
+	c.Set("log_rule_hit", fmt.Sprintf("batch:%d", len(items)))
+
+	c.JSON(http.StatusOK, response{
+		Code:    0,
+		Message: "ok",
+		Data: gin.H{
+			"total":   len(items),
+			"results": items,
+		},
+	})
+}
+
+// resultsBatchRequest is the JSON body for the batch boolean filter.
+type resultsBatchRequest struct {
+	IPs     []string `json:"ips" binding:"required"`
+	Country string   `json:"country"`
+}
+
+// ResultsBatch returns {"result": true/false} per IP, same rules as the
+// single-IP Results endpoint, in input order.
+func (h *Handler) ResultsBatch(c *gin.Context) {
+	var req resultsBatchRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request: ips (string array) is required"})
+		return
+	}
+	if len(req.IPs) > maxBatchIPs {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("ips exceeds batch limit of %d", maxBatchIPs)})
+		return
+	}
+
+	items := h.riskService.FilterBatch(c.Request.Context(), req.IPs, req.Country)
+
+	c.Set("log_action", "batch")
+	c.Set("log_rule_hit", fmt.Sprintf("batch:%d", len(items)))
+
+	c.JSON(http.StatusOK, gin.H{
+		"total":   len(items),
+		"results": items,
+	})
 }
 
 // LogsQuery is the query parameters for fetching access logs.

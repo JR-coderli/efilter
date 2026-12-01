@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -317,7 +318,85 @@ func (s *RiskService) setCache(ctx context.Context, key string, info *database.I
 	return s.redis.Set(ctx, key, data, ttl).Err()
 }
 
+// FilterBatch evaluates many IPs with the same rules as Filter, in input
+// order. Errors are fail-open (result=true) per item, matching the
+// single-IP endpoint behavior.
+func (s *RiskService) FilterBatch(ctx context.Context, ips []string, targetCountries string) []BatchFilterItem {
+	items := make([]BatchFilterItem, 0, len(ips))
+	for _, ip := range ips {
+		item := BatchFilterItem{IP: strings.TrimSpace(ip), Result: true}
+		res, err := s.Filter(ctx, item.IP, targetCountries)
+		if err != nil {
+			items = append(items, item)
+			continue
+		}
+		item.Result = res.Result
+		items = append(items, item)
+	}
+	return items
+}
+
+// BatchFilterItem is one entry of a results batch response.
+type BatchFilterItem struct {
+	IP     string `json:"ip"`
+	Result bool   `json:"result"`
+}
+
+// BatchCheckItem is one entry of a check batch response. CheckResult is
+// flattened into the item when the IP was evaluated successfully; Error is
+// set otherwise.
+type BatchCheckItem struct {
+	IP    string `json:"ip"`
+	Valid bool   `json:"valid"`
+	Error string `json:"error,omitempty"`
+	*CheckResult
+}
+
+// CheckBatch evaluates many IPs in one call. Dynamic rules are loaded once
+// for the whole batch; each IP still goes through the normal cache + query
+// + score path.
+func (s *RiskService) CheckBatch(ctx context.Context, ips []string, req CheckRequest) []BatchCheckItem {
+	rules, _ := s.loadActiveRules(ctx)
+
+	items := make([]BatchCheckItem, 0, len(ips))
+	for _, raw := range ips {
+		ip := strings.TrimSpace(raw)
+		item := BatchCheckItem{IP: ip}
+		if ip == "" || net.ParseIP(ip) == nil {
+			item.Error = "invalid ip"
+			items = append(items, item)
+			continue
+		}
+		item.Valid = true
+
+		cacheKey := "risk:ip:" + ip
+		if cached, err := s.getCache(ctx, cacheKey); err == nil && cached != nil {
+			item.CheckResult = s.buildResult(req, cached.Info, cached.Score, cached.Action, cached.RuleHit)
+			items = append(items, item)
+			continue
+		}
+
+		info, err := s.ipdb.Query(ip)
+		if err != nil {
+			item.Error = "ip query failed"
+			items = append(items, item)
+			continue
+		}
+
+		score, action, ruleHit := s.scoreWithRules(info, rules)
+		_ = s.setCache(ctx, cacheKey, info, score, action, ruleHit, 10*time.Minute)
+		item.CheckResult = s.buildResult(req, info, score, action, ruleHit)
+		items = append(items, item)
+	}
+	return items
+}
+
 func (s *RiskService) calculateScore(ctx context.Context, info *database.IPInfo) (int, string, string) {
+	rules, _ := s.loadActiveRules(ctx)
+	return s.scoreWithRules(info, rules)
+}
+
+func (s *RiskService) scoreWithRules(info *database.IPInfo, rules []models.RiskRule) (int, string, string) {
 	score := 0
 	var hits []string
 
@@ -339,8 +418,6 @@ func (s *RiskService) calculateScore(ctx context.Context, info *database.IPInfo)
 		hits = append(hits, "tor")
 	}
 
-	// Dynamic rules from database.
-	rules, _ := s.loadActiveRules(ctx)
 	for _, rule := range rules {
 		if matchRule(info, rule.Condition) {
 			score += rule.Score

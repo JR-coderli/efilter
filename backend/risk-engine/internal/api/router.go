@@ -62,7 +62,9 @@ func NewRouter(cfg *config.Config, db *gorm.DB, batcher *middleware.AccessLogBat
 	v1.Use(middleware.RateLimit(rdb, cfg.RateLimit))
 	{
 		v1.POST("/check", h.Check)
+		v1.POST("/check/batch", h.CheckBatch)
 		v1.POST("/results", h.Results)
+		v1.POST("/results/batch", h.ResultsBatch)
 		v1.GET("/logs", h.Logs)
 	}
 
